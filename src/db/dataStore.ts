@@ -31,7 +31,7 @@ const DEFAULT_PROFILE: ProfileSettings = {
   bio: "An Informatics student passionate about turning complex problems into clean, fast, and tactile digital products — from full-stack management systems and cross-platform Flutter mobile apps to NLP & AI explorations.",
   location: "Kebon Jeruk, West Jakarta, Indonesia",
   university: "B.Sc. in Informatics (S.Kom.)",
-  focus: "Web · Mobile · AI/NLP",
+  focus: "Web · Mobile · AI/NLP · Data Analytics",
   email: "edgar.edmanata@gmail.com",
   availability: "Available for internships, freelance & collaborations",
   cvUrl: "/CV-Christopher-Edgar.pdf",
