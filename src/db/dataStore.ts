@@ -408,6 +408,8 @@ class DataStore {
   private data: DatabaseSchema;
   private pool: Pool | null = null;
   private isPostgresReady = false;
+  private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor() {
     this.data = this.loadLocalJson();
@@ -418,29 +420,47 @@ class DataStore {
   }
 
   /**
-   * Initializes PostgreSQL connection pool, creates tables if missing,
-   * and migrates any existing local db.json data on first run.
+   * Idempotent initializer (safe for serverless cold starts & concurrent requests).
+   * Ensures PostgreSQL pool and schema are ready before handling any API request.
    */
-  public async init(): Promise<void> {
+  public init(): Promise<void> {
+    if (this.initialized) return Promise.resolve();
+    if (!this.initPromise) {
+      this.initPromise = this._initInternal().finally(() => {
+        if (!this.initialized) {
+          this.initPromise = null;
+        }
+      });
+    }
+    return this.initPromise;
+  }
+
+  private async _initInternal(): Promise<void> {
     const rawDbUrl = process.env.DATABASE_URL?.trim();
     if (!rawDbUrl) {
       console.warn(
-        "⚠️ [DataStore] DATABASE_URL is not set in environment. Running with local JSON file (ephemeral on Render!)."
+        "⚠️ [DataStore] DATABASE_URL is not set in environment. Running with local JSON fallback."
       );
+      this.initialized = true;
       return;
     }
 
     // Normalize connection string for node-postgres compatibility
     const dbUrl = rawDbUrl.replace(/[?&]channel_binding=require/g, "");
     const isLocalhost = dbUrl.includes("localhost") || dbUrl.includes("127.0.0.1");
+    const isServerless = Boolean(process.env.VERCEL);
 
     try {
       this.pool = new Pool({
         connectionString: dbUrl,
         ssl: isLocalhost ? false : { rejectUnauthorized: false },
-        max: 10,
-        idleTimeoutMillis: 30000,
+        max: isServerless ? 3 : 10,
+        idleTimeoutMillis: isServerless ? 10000 : 30000,
         connectionTimeoutMillis: 10000,
+      });
+
+      this.pool.on("error", (err) => {
+        console.error("❌ [DataStore] Unexpected PostgreSQL pool error:", err);
       });
 
       // Verify connection & create schema
@@ -503,9 +523,11 @@ class DataStore {
       console.log("✅ [DataStore] Connected to PostgreSQL permanent storage!");
 
       await this.seedPostgresIfNeeded();
+      this.initialized = true;
     } catch (err) {
       console.error("❌ [DataStore] Failed to initialize PostgreSQL, falling back to local JSON:", err);
       this.isPostgresReady = false;
+      this.pool?.end().catch(() => {});
       this.pool = null;
     }
   }
@@ -601,8 +623,9 @@ class DataStore {
   }
 
   private loadLocalJson(): DatabaseSchema {
+    const isServerless = Boolean(process.env.VERCEL);
     try {
-      if (!fs.existsSync(DATA_DIR)) {
+      if (!isServerless && !fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       if (fs.existsSync(DB_FILE)) {
@@ -627,12 +650,14 @@ class DataStore {
         }
         if (!Array.isArray(parsed.photos)) {
           parsed.photos = DEFAULT_PHOTOS;
-          this.persistLocalJson(parsed);
+          if (!isServerless) this.persistLocalJson(parsed);
         }
         return parsed;
       }
     } catch (err) {
-      console.error("[DataStore] Failed to load db.json, using defaults:", err);
+      if (!isServerless) {
+        console.error("[DataStore] Failed to load db.json, using defaults:", err);
+      }
     }
     const initial: DatabaseSchema = {
       projects: DEFAULT_PROJECTS,
@@ -640,11 +665,14 @@ class DataStore {
       messages: [],
       photos: DEFAULT_PHOTOS,
     };
-    this.persistLocalJson(initial);
+    if (!isServerless) {
+      this.persistLocalJson(initial);
+    }
     return initial;
   }
 
   private persistLocalJson(schema?: DatabaseSchema) {
+    if (process.env.VERCEL) return;
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });

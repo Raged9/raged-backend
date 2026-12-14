@@ -65,7 +65,24 @@ app.use((req, res, next) => {
   next();
 });
 
-// Health check endpoints
+// Ensure database is initialized before handling any request (crucial for serverless cold starts)
+app.use(async (_req, _res, next) => {
+  try {
+    await db.init();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Root & Health check endpoints
+app.get("/", (req, res) => {
+  res.json({
+    status: "ok",
+    service: "edgar-portfolio-backend",
+    storage: db.getStorageMode(),
+  });
+});
 app.get("/health", (req, res) => {
   res.json({
     status: "ok",
@@ -103,16 +120,18 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   res.status(500).json({ error: "Internal Server Error" });
 });
 
-// Initialize Database (PostgreSQL if DATABASE_URL is set) and Start Server
-db.init().finally(() => {
-  app.listen(PORT, () => {
-    console.log(`===============================================`);
-    console.log(`🚀 Edgar Portfolio Backend Server is running!`);
-    console.log(`📡 URL: http://localhost:${PORT}`);
-    console.log(`🗄️ Storage Mode: ${db.getStorageMode()}`);
-    console.log(`🛡️ CORS Allowed: ${CORS_ORIGIN}`);
-    console.log(`===============================================`);
+// Start local HTTP server only when NOT running in Vercel serverless environment
+if (!process.env.VERCEL) {
+  db.init().finally(() => {
+    app.listen(PORT, () => {
+      console.log(`===============================================`);
+      console.log(`🚀 Edgar Portfolio Backend Server is running!`);
+      console.log(`📡 URL: http://localhost:${PORT}`);
+      console.log(`🗄️ Storage Mode: ${db.getStorageMode()}`);
+      console.log(`🛡️ CORS Allowed: ${CORS_ORIGIN}`);
+      console.log(`===============================================`);
+    });
   });
-});
+}
 
 export default app;
